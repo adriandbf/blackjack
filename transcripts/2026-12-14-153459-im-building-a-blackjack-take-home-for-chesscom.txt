@@ -1,0 +1,2140 @@
+
+❯ <ide_opened_file>The user opened the file
+  /Users/foolish/technical-interviews/blackjack/PLAN.md in the IDE. This may or
+  may not be related to the current task.</ide_opened_file>
+
+❯ I'm building a Blackjack take-home for Chess.com. PLAN.md in this repo is the
+  spec: read it fully before doing anything. It's a family-friendly,
+  single-player table with play chips and a refill button. Stack: Java 21 +
+  Spring Boot 3 (Maven), PostgreSQL 16 + Flyway, React + Vite + TypeScript,
+  nginx, Docker Compose, Kubernetes (kind).
+
+  Build it in these phases, one at a time. Times are budgets, not targets; tell
+  me if a phase is running long.
+
+  0. Scaffold (20m): Spring Boot project, Vite React-TS app, docker-compose
+  with db/backend/frontend, nginx proxying /api, Flyway V1 from PLAN.md. Done
+  when docker compose up --build serves the React placeholder and
+  /api/actuator/health is UP through nginx.
+  1. Engine + tests (50m): I will write the engine myself. First, write JUnit
+  tests in the engine package covering every rule in PLAN.md section 2 (hand
+  values incl. soft/hard aces, naturals, dealer peek, S17, double, payouts,
+  outcome mapping, deterministic replay from seed, illegal actions). Then stop.
+  After I implement the engine, review it and point out bugs or gaps; don't
+  rewrite it.
+  2. Persistence + API (50m): entities, services, controllers and DTOs per
+  PLAN.md sections 4–6, including every protection in "Consistency /
+  double-submit protection", the ownership check and the refill rule. Done when
+  a full round is playable via curl, with API tests for the happy path, stale
+  expectedVersion (409), hidden hole card, wrong-player round (404) and refill
+  rules.
+  3. Playable UI (50m): table, CSS-drawn cards, bet controls, action bar,
+  result banner, chip count, refill prompt, resume on refresh, stale player ID
+  handling. Done when the full game loop works in the browser.
+     >>> Cut line: after Phase 3 the project must be submittable. Add a minimal
+  README run section here if needed.
+  4. Polish (30m): the "Keep" items in PLAN.md section 7 first, then the rest
+  of the checklist as time allows.
+  5. Infra + docs (40m): k8s manifests, kind config, Makefile, README with a
+  one-command run.
+
+  For each phase:
+  1. Re-read PLAN.md (I may have updated it), then propose a short plan for the
+  phase: files you'll create or change and any decisions you're making that
+  PLAN.md doesn't cover. Wait for my approval.
+  2. Implement it, run the relevant tests/build, and give me a short summary of
+  what changed. Then stop.
+  3. I'll review and may edit code myself. Once I approve, commit with a
+  Conventional Commits message (type: description).
+
+  Rules:
+  - PLAN.md and my own edits are the source of truth. Never overwrite or "fix"
+  code I changed without asking.
+  - Keep the engine package pure Java with no Spring dependencies.
+  - Never send the dealer hole card, the shoe seed or the card order to the
+  client before the round is settled.
+  - Don't build anything from the stretch goals section unless I ask.
+  - If anything in PLAN.md is unclear or contradicts itself, ask me instead of
+  guessing.
+
+  Before writing code, list any questions or gaps you see in PLAN.md. Then
+  start with Phase 0.
+
+⏺ I'll read PLAN.md and look at the repo first.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Read it fully. Checking local tooling before planning Phase 0:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I've read PLAN.md. Before any code, here are the gaps I found and my plan for
+  Phase 0.
+
+  Questions about PLAN.md
+
+  These change behaviour, so I'd like your answer before I decide:
+
+  1. Where does the /api prefix get removed? Section 6 says the base path is
+     /api, but section 8 has the k8s probes on /actuator/health/readiness, with
+     no prefix.
+     - My recommendation: nginx removes /api (proxy_pass http://backend:8080/;).
+       The backend serves /players/... and /actuator/... at its root, so the
+       probes work exactly as section 8 says.
+     - The alternative is a /api context path in Spring, which means changing
+       the probe paths.
+  2. What status does a Double without enough chips return: 409 or 422? Section
+     6 lists "409 illegal action" and "422 not enough chips", and this case fits
+     both. DOUBLE won't be in allowedActions either way.
+     - My recommendation: 422, so it matches a bet larger than your chips.
+  3. After a Double, is bet the original stake or the total? This applies to
+     both rounds.bet and RoundDto.bet.
+     - My recommendation: keep the original bet in the database, since the
+       double can be worked out from the actions. Return the total stake (bet
+       × 2) in the DTO so the UI shows what's on the table.
+  4. Can my Phase 1 tests define the engine's public API? The tests have to
+     compile against something. In the Phase 1 plan I'd propose:
+     - the class and method signatures you'd implement;
+     - a test-only way to stack the shoe in a fixed card order, such as
+       Shoe.of(List<Card>), so tests can set up hands like a dealer soft 17;
+     - the exact shuffle (Collections.shuffle(cards, new Random(seed))), so
+       replay is deterministic.
+
+     Until you write the engine, mvn test won't compile. The Docker build will
+     use -Dmaven.test.skip=true so compose up keeps working.
+  5. Who writes DECISIONS.md, TIME_LOG.md and transcripts/? They're in the repo
+     layout but not in any phase. I'll assume you write them, unless you want me
+     to draft DECISIONS.md in Phase 5.
+
+  Small points I'll just decide unless you object:
+  - version starts at 0 on insert (what JPA's @Version does). The DTO example
+    showing 1 after a deal is just an example.
+  - The seed is never sent, not even after the round settles. Seed commit/reveal
+    is a stretch goal.
+  - GET /players/{id}/rounds (the history endpoint) is marked stretch, so I'll
+    skip it.
+
+  Phase 0 plan: scaffold (20m budget)
+
+  Environment:
+  - Maven: not installed, so I'll use the Maven Wrapper (mvnw). Builds also run
+    inside Docker.
+  - Java: you have JDK 22 locally, but the project compiles with --release 21
+    and the runtime image is Temurin 21.
+  - Docker: the daemon isn't running. Please start Docker Desktop before I
+    verify.
+  - kind: not installed. That only matters in Phase 5.
+
+  Files:
+  - backend/:
+    - Spring Boot project from start.spring.io: latest 3.5.x, Java 21, package
+      com.adrian.blackjack.
+    - Dependencies: Web, Data JPA, Validation, Actuator, Flyway, PostgreSQL.
+      AssertJ comes with the test starter.
+    - application.yml: datasource from env vars, ddl-auto: validate, health
+      probes on.
+    - db/migration/V1__init.sql copied exactly from section 5.
+    - Empty engine/round/player/api packages.
+    - Multi-stage Dockerfile (Maven build, then eclipse-temurin:21-jre).
+  - frontend/:
+    - Vite React-TS app with React pinned to 18, as PLAN says. The current
+      template defaults to 19.
+    - The page is a placeholder that fetches /api/actuator/health and shows the
+      status.
+    - Multi-stage Dockerfile (Node build, then nginx:alpine).
+    - nginx.conf with the SPA fallback and the /api proxy.
+  - docker-compose.yml:
+    - db: postgres:16-alpine, with a healthcheck and a named volume.
+    - backend: waits until db is healthy. Its port isn't published to your
+      machine; only nginx is.
+    - frontend: serves the app on localhost:8080.
+  - .gitignore, .dockerignore
+
+  Done when: docker compose up --build serves the placeholder at
+  http://localhost:8080 and curl localhost:8080/api/actuator/health returns
+  {"status":"UP"}. That only passes if Flyway ran V1 against Postgres.
+
+  Can you answer questions 1–5 (or just reply "go with your recommendations"),
+  start Docker Desktop, and approve the Phase 0 plan?
+
+❯ /autocompact auto model
+  ⎿  Autocompact is on auto, near 400k, for Opus 5.5 · other models keep what they had
+
+❯ Please go with these:
+  1. nginx strips /api (proxy_pass http://backend:8080/). Also add a Vite dev
+  proxy that sends /api to http://localhost:8090 with the same rewrite, so npm
+  run dev works.
+  2. 422.
+  3. Keep the original bet in rounds.bet. In RoundDto return both bet
+  (original) and stake (total on the table, 2x after a double). Don't overload
+  bet.
+  4. Yes, propose the engine's public API in the Phase 1 plan, then wait while
+  I review and edit the signatures before you write any tests.
+  Shoe.of(List<Card>) and Collections.shuffle(cards, new Random(seed)) are
+  fine. Skipping tests in the Docker build is fine permanently; tests run via
+  make test.
+  5. I'll write TIME_LOG.md and DECISIONS.md myself, and transcripts are saved
+  by the hook. In Phase 5 you can draft a DECISIONS.md summary from our
+  conversations for me to edit.
+     Small points: all fine.
+
+  Phase 0 changes:
+  - Use React 19 (the template default), not 18.
+  - Publish the backend on localhost:8090 for dev (curl and the Vite proxy).
+  Keep the app itself on localhost:8080.
+
+  Update PLAN.md so the spec stays the source of truth: answers 1–3, React 19
+  in section 3, and the 8090 dev port in section 8. Then go ahead with Phase 0
+  (plan approved with the changes above). Docker Desktop is starting now.
+
+⏺ Updating PLAN.md first.
+
+  Searched for 1 pattern, ran 2 shell commands (ctrl+o to expand)
+
+⏺ Initializr no longer offers 3.x, so I'll write the pom by hand. First,
+  checking the latest 3.5.x on Maven Central, and why git diff was empty:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ PLAN.md is untracked (it wasn't in the initial commit), so it'll go into the
+  Phase 0 commit. I'm using Spring Boot 3.5.16, the latest 3.x. Next, getting
+  the Maven Wrapper scripts:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Now the backend files.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Backend is written. Now the frontend from the Vite react-ts template:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Replacing the template's demo content with a placeholder that shows the health
+  status:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Now the compose file and root .gitignore, then the frontend install/build:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Frontend builds and lints cleanly. Checking the backend compiles locally, and
+  whether Docker is up:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Jar builds and Docker is up. Running the real check:
+
+  Ran 1 shell command (ctrl+o to expand)
+  ⎿  Invalid tool parameters
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I'm waiting for the backend to report healthy through nginx; the check
+  notifies me when it finishes.
+
+⏺ Background command "Wait for health endpoint through nginx" completed (exit
+  code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Phase 0 is done and checked: docker compose up --build serves the placeholder
+  page, and the health check returns UP both through nginx and on port 8090.
+
+  Checks run:
+  - curl localhost:8080/api/actuator/health returns
+    {"status":"UP","groups":["liveness","readiness"]}.
+    localhost:8090/actuator/health returns the same.
+  - http://localhost:8080 serves the "Blackjack" placeholder page, and unknown
+    routes like /some/route fall back to index.html (200).
+  - Flyway ran V1 successfully, and players, rounds and round_actions exist in
+    Postgres.
+  - npm run build and npm run lint pass with no errors.
+
+  What changed:
+  - PLAN.md now records your answers:
+    - nginx removes the /api prefix (sections 6 and 8).
+    - Port 8090 is the dev port.
+    - RoundDto has both bet and stake.
+    - 422 covers a bet above your chips and a Double you can't cover.
+    - version starts at 0, and the seed is never sent.
+    - Section 3 now says React 19.
+  - backend/:
+    - The Spring Boot starter site only offers 4.x now, so I wrote pom.xml
+      (backend/pom.xml) by hand on 3.5.16, the latest 3.x.
+    - Maven Wrapper (Maven 3.9.16), since Maven isn't installed on your machine.
+    - application.yml (backend/src/main/resources/application.yml): database
+      settings from env vars, schema validated against the migrations, health
+      probes on.
+    - V1__init.sql (backend/src/main/resources/db/migration/V1__init.sql),
+      copied exactly from the plan.
+    - Empty engine, round, player and api packages.
+    - A multi-stage Dockerfile that skips tests and runs as a non-root user.
+  - frontend/:
+    - Vite 8 + React 19 + TypeScript. The template's demo files and images are
+      gone.
+    - The placeholder page fetches /api/actuator/health and shows the status.
+    - The Vite dev proxy sends /api to localhost:8090 and removes the prefix.
+    - nginx.conf (frontend/nginx.conf): /api/ goes to http://backend:8080/, plus
+      the SPA fallback and long caching for hashed build files.
+  - docker-compose.yml:
+    - db has a healthcheck and a named volume; backend waits until it's healthy.
+    - The app is on 8080 and the backend on 8090.
+  - .gitignore
+
+  Things to know:
+  - The template comes with TypeScript 7 and oxlint instead of ESLint. I kept
+    them as they are.
+  - The compose stack is still running. docker compose down stops it.
+  - Phase 0 took about 10 minutes, well under budget.
+
+  Proposed commit:
+  chore: scaffold Spring Boot backend, Vite React frontend and docker compose
+
+  Should I commit everything listed above (including PLAN.md, which hasn't been
+  committed before) with that message?
+
+❯ <ide_opened_file>The user opened the file
+  /Users/foolish/technical-interviews/blackjack/README.md in the IDE. This may
+  or may not be related to the current task.</ide_opened_file>
+
+❯ Before committing:
+  1. Turns out Spring Boot 3.5 reached end of OSS support earlier this year, so
+  let's not start on it. Regenerate the backend on Spring Boot 4.1.x from
+  start.spring.io with the same dependencies (Java 21), adjust anything that
+  changed, and update PLAN.md section 3. Re-run the same checks.
+  2. Bind the dev backend port to localhost only (127.0.0.1:8090:8080), and
+  confirm the db port isn't published.
+  3. Confirm actuator exposes only the health endpoint, since /api/actuator/*
+  is reachable through nginx.
+  4. Show me the full diff of PLAN.md against what I gave you so I can check
+  the edits.
+     Don't commit yet; I'll review and approve.
+
+⏺ Checking which 4.1.x versions start.spring.io offers and the dependency IDs:
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Boot 4 now splits starters per module, so I'm taking the generated pom and
+  Maven 3.10.3 wrapper, stripping the empty metadata, and keeping my
+  application.yml. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ It builds. Now checking that every key in application.yml still exists in Boot
+  4.1.3's configuration metadata (Spring ignores unknown keys silently):
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All the keys are valid in 4.1.3, so application.yml needs no changes. Now
+  binding the dev port to localhost and updating PLAN.md section 3:
+
+  Ran 3 shell commands (ctrl+o to expand)
+
+⏺ The stack is rebuilt on Boot 4.1.3. I'm waiting for it to report healthy, then
+  I'll re-run the checks.
+
+⏺ Background command "Wait for health endpoint through nginx" completed (exit
+  code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Every check passes. I rebuilt the original PLAN.md by reversing my edits,
+  since it was never committed, and I'm diffing that against the current file
+  next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I've moved the backend to Spring Boot 4.1.3 and re-run all the checks;
+  everything passes. Nothing is committed.
+
+  1. Spring Boot 4.1.3 (the latest 4.1.x on start.spring.io)
+  - I used the generated pom.xml (backend/pom.xml) and only removed its empty
+    license, developer and SCM elements.
+  - What changed in Boot 4:
+    - Web and Flyway now have their own starters: spring-boot-starter-webmvc
+      replaces -web, and spring-boot-starter-flyway replaces bare flyway-core.
+    - Testing is split into one test starter per module (-webmvc-test,
+      -data-jpa-test, and so on) instead of the single spring-boot-starter-test.
+    - The Maven Wrapper now uses Maven 3.10.3. The mvnw script itself is
+      unchanged, and I added the generated .gitattributes to keep its line
+      endings correct.
+  - application.yml needed no changes: every key in it still exists in Boot
+    4.1.3. Graceful shutdown and the health probes are now on by default, so
+    those two lines are redundant but harmless.
+  - I left out the generated BlackjackApplicationTests: it starts the full app,
+    which needs a database. API tests come in Phase 2.
+  - Checks:
+    - The logs show Spring Boot :: (v4.1.3) and startup takes about 2 seconds.
+    - /api/actuator/health returns UP through nginx, and 8090 returns the same.
+    - Flyway V1 ran successfully, and the placeholder page and SPA fallback both
+      work.
+  - PLAN.md section 3 now reads "Spring Boot 4.1.x (Web MVC, …)".
+
+  2. Ports
+  - Backend: 127.0.0.1:8090->8080, so only your machine can reach it.
+  - db: 5432/tcp with no host mapping, so it isn't published; only other
+    containers can reach it.
+  - Frontend: 0.0.0.0:8080.
+
+  3. Actuator exposes only health
+  - Through nginx,
+    /api/actuator/{env,beans,info,metrics,configprops,mappings,heapdump} all
+    return 404.
+  - Only /health, /health/liveness and /health/readiness return 200.
+  - Health details are hidden, which is the default: /health/db returns 404 and
+    the body has no component or database information.
+  - /api/actuator itself returns 200, but it only lists links to the health
+    endpoints.
+
+  4. PLAN.md diff
+  - It's shown above. PLAN.md was never in git, so I rebuilt your original by
+    undoing my replacements.
+  - The rebuilt file is 15,241 bytes, the same size as the file you gave me, so
+    it's very likely exact.
+  - Seven edits in total, all in sections 3, 6 and 8.
+  - Section 8 says the backend is "published on http://localhost:8090" but
+    doesn't say it's bound to localhost only. I can add "(bound to 127.0.0.1
+    only)" if you want the spec to state it.
+
+  The stack is still running. Waiting for your review and approval before I
+  commit.
+
+❯ Add the localhost note to PLAN.md, then commit
+  Note: I added .env to .gitignore myself — include it in the scaffold commit
+  as-is.
+  ⎿  2 skills available
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Your .env line is there (it has no trailing newline, which I left alone).
+  Nothing secret is in the file list. Committing:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I added the localhost note to PLAN.md section 8 and committed Phase 0 as
+  6cb4439 chore: scaffold Spring Boot backend, Vite React frontend and docker
+  compose. It has 33 files, including PLAN.md and your .gitignore with the .env
+  line unchanged, and the working tree is clean.
+
+  The compose stack is still running from the checks; docker compose down stops
+  it.
+
+  Shall I re-read PLAN.md and propose the Phase 1 plan, including the engine's
+  public API for you to edit before I write any tests?
+
+❯ <ide_opened_file>The user opened the file
+  /Users/foolish/technical-interviews/blackjack/DECISIONS.md in the IDE. This
+  may or may not be related to the current task.</ide_opened_file>
+
+❯ Phase 0 is committed and I've verified a clean rerun. Go ahead with the Phase
+  1 plan: propose the engine's public API (classes, method signatures, enums)
+  and the list of test cases, then wait for my review before writing any tests.
+
+⏺ Re-reading PLAN.md first, in case it changed since the commit:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ PLAN.md hasn't changed since the commit. DECISIONS.md and TIME_LOG.md are your
+  untracked files, and I won't touch them.
+
+  Phase 1 plan: engine API and test list
+
+  Decisions PLAN.md doesn't cover (edit any of them)
+
+  1. The engine doesn't know about chips. allowedActions() follows the card
+     rules only: DOUBLE is offered on the first two cards. The service removes
+     DOUBLE when chips can't cover it, and a forced DOUBLE gets 422. This also
+     lets replay re-apply a double without knowing the old chip balance.
+  2. Bet limits (10–500, multiples of 10) stay out of the engine. The service
+     checks them in Phase 2. The engine only requires bet > 0.
+  3. RoundStatus has only PLAYER_TURN and SETTLED. The dealer plays inside the
+     apply call that ends the player's turn, so DEALER_TURN could never be seen.
+     Leaving it out avoids a status nobody can observe.
+  4. Hitting to exactly 21 ends your turn automatically, per the "stand / 21 /
+     double" arrow in PLAN's state machine.
+  5. Deal order is player, dealer upcard, player, dealer hole card, all drawn
+     from the front of the shoe. Tests with a stacked shoe depend on this order.
+  6. The 6-deck shoe is built in a fixed order (deck, then suit in enum order,
+     then rank in enum order) and then shuffled with Collections.shuffle(cards,
+     new Random(seed)). One test pins this exact algorithm, because changing it
+     would silently break every stored round's replay.
+  7. Round changes in place. Card and Hand never change after creation. Misuse
+     throws an engine-specific IllegalActionException, which the service turns
+     into a 409.
+  8. Payout is the chips handed back at settlement, including the stake, as in
+     the payout column. Examples: a natural on a 10 bet returns 25, a win on 50
+     returns 100, a push returns the stake, a loss returns 0.
+
+  Proposed public API (com.adrian.blackjack.engine)
+
+  public enum Suit { CLUBS, DIAMONDS, HEARTS, SPADES;
+      public String code();                 // "C","D","H","S"
+  }
+
+  public enum Rank { TWO, THREE, FOUR, FIVE, SIX, SEVEN, EIGHT, NINE, TEN, JACK,
+  QUEEN, KING, ACE;
+      public String code();                 // "2".."10","J","Q","K","A"
+  }
+
+  public record Card(Rank rank, Suit suit) {}   // null-checked
+
+  public final class Shoe {
+      public static final int DECKS = 6;               // 312 cards
+      public static Shoe shuffled(long seed);          // build in fixed order,
+  Collections.shuffle(cards, new Random(seed))
+      public static Shoe of(List<Card> cards);         // stacked; draws in list
+  order (tests)
+      public Card draw();                              // IllegalStateException
+  when empty
+      public int remaining();
+  }
+
+  public final class Hand {                            // immutable;
+  equals/hashCode on cards
+      public static Hand of(Card... cards);
+      public static Hand of(List<Card> cards);
+      public Hand with(Card card);                     // returns a new Hand
+      public List<Card> cards();                       // unmodifiable
+      public int value();                              // best total ≤ 21 if
+  possible
+      public boolean isSoft();                         // an Ace is counted as
+  11 in value()
+      public boolean isBlackjack();                    // exactly two cards
+  totalling 21
+      public boolean isBust();                         // value() > 21
+  }
+
+  public enum Action { HIT, STAND, DOUBLE }
+
+  public enum Outcome { PLAYER_BLACKJACK, WIN, DEALER_BUST, PUSH, LOSS,
+  PLAYER_BUST, DEALER_BLACKJACK;
+      public Result result();
+      public enum Result { WIN, PUSH, LOSS }           // for stats
+  }
+
+  public final class Payout {
+      public static int chipsReturned(Outcome outcome, int stake);   // stake =
+  total wagered
+  }
+
+  public enum DealerPolicy { STANDS_ON_SOFT_17;
+      public boolean shouldHit(Hand dealer);
+  }
+
+  public enum RoundStatus { PLAYER_TURN, SETTLED }
+
+  public final class IllegalActionException extends RuntimeException { ... }
+
+  public final class Round {
+      public static Round deal(Shoe shoe, int bet);    // deals, peeks, settles
+  naturals; bet > 0 else IAE
+      public static Round replay(long seed, int bet, List<Action> actions);
+                                                       //
+  deal(Shoe.shuffled(seed), bet) then apply each
+      public void apply(Action action);                // IllegalActionException
+  if not in allowedActions()
+                                                       // (state unchanged);
+  null → NullPointerException
+
+      public RoundStatus status();
+      public Set<Action> allowedActions();             // rule-legal only; empty
+  when SETTLED
+      public List<Hand> playerHands();                 // always exactly one
+  element for now
+      public Hand dealerHand();                        // FULL hand: the api
+  mapper hides the hole card
+      public Card dealerUpcard();
+      public int bet();                                // original bet
+      public int stake();                              // bet, or 2 × bet after
+  DOUBLE
+      public List<Action> actions();                   // actions applied, in
+  order
+      public Optional<Outcome> outcome();              // empty until SETTLED
+      public OptionalInt payout();                     // empty until SETTLED
+  }
+
+  There's also a test-only helper, TestCards, so cards can be written as codes.
+  For example, cards("AS", "7H", "10D") and shoe("AS", "9D", "KH", "7C", …) use
+  the same codes as the DTOs.
+
+  Test cases (JUnit 5 + AssertJ, src/test/java/.../engine)
+
+  HandTest
+  - Number cards add up their face value; J, Q and K count as 10.
+  - Soft and hard totals:
+    - A+6 is soft 17.
+    - A+6+10 is hard 17.
+    - A+A is soft 12.
+    - A+A+9 is soft 21.
+    - A+5+5 is soft 21.
+    - A+K+K is hard 21.
+  - 10+6 is hard 16, not soft.
+  - isBlackjack:
+    - true for A+K and A+10;
+    - false for three-card 21s (7+7+7, A+5+5);
+    - false for 20.
+  - A bust hand (10+6+K = 26) has isBust true and isSoft false.
+  - with returns a new hand and leaves the original unchanged.
+
+  ShoeTest
+  - shuffled holds 312 cards: each of the 52 cards appears 6 times, 24 per rank,
+    78 per suit.
+  - The same seed gives the same order; two different fixed seeds give different
+    orders.
+  - The shuffle matches decision 6 exactly (the test builds its own reference
+    deck and compares).
+  - of draws in list order, remaining counts down, and drawing from an empty
+    shoe throws IllegalStateException.
+
+  DealerPolicyTest
+  - Hits on hard 12, hard 16 and soft 16 (A+5).
+  - Stands on hard 17, soft 17 (A+6), soft 18 and 21.
+
+  OutcomeTest
+  - Each of the 7 outcomes maps to the right Win/Push/Loss bucket
+    (parameterized).
+
+  PayoutTest
+  - Natural: 10 returns 25, 50 returns 125.
+  - WIN or DEALER_BUST on 50 returns 100.
+  - PUSH on 50 returns 50.
+  - LOSS, PLAYER_BUST and DEALER_BLACKJACK return 0.
+  - A doubled stake of 100 that wins returns 200.
+
+  RoundTest (all with stacked shoes)
+  - Dealing:
+    - Deal order follows decision 5.
+    - A normal deal is PLAYER_TURN with {HIT, STAND, DOUBLE} allowed, stake
+      equal to the bet, and no outcome or payout yet.
+    - There is exactly one player hand.
+  - Peek and naturals:
+    - A player natural settles at once as PLAYER_BLACKJACK and returns 2.5× the
+      bet.
+    - Dealer blackjack with an Ace up settles at once as DEALER_BLACKJACK and
+      returns 0. The same with a 10 up and an Ace in the hole.
+    - Both naturals give PUSH and return the bet.
+    - An Ace upcard without dealer blackjack stays PLAYER_TURN.
+  - Hitting:
+    - A hit adds a card, stays PLAYER_TURN, and removes DOUBLE from the allowed
+      actions.
+    - A hit that busts gives PLAYER_BUST, returns 0, and the dealer draws
+      nothing (still 2 cards).
+    - A hit to exactly 21 ends the turn, the dealer plays, and the round
+      settles.
+  - Dealer play after STAND:
+    - The dealer draws on 16.
+    - The dealer stands on soft 17 without drawing.
+    - The dealer draws several cards when needed.
+    - A dealer bust gives DEALER_BUST and returns 2× the bet.
+  - Comparing totals:
+    - Higher than the dealer is WIN, lower is LOSS.
+    - 18 vs 18 is PUSH.
+    - A multi-card 21 against the dealer's multi-card 21 is PUSH.
+  - Double:
+    - Draws exactly one card, sets stake to 2× the bet, ends the turn, and the
+      dealer plays.
+    - A doubled win returns 4× the bet.
+    - Doubling into a bust gives PLAYER_BUST, returns 0, and the dealer doesn't
+      draw.
+    - A doubled push returns the stake.
+    - Doubling on a soft hand (A+5) works.
+  - Illegal actions:
+    - DOUBLE after a hit is refused.
+    - Any action after the round settles is refused, whether it settled by a
+      natural, a bust or a stand.
+    - A refused action leaves cards, actions and status unchanged.
+    - A null action throws NullPointerException.
+    - A bet of 0 or less throws IllegalArgumentException.
+  - Bookkeeping:
+    - actions() records what you applied, in order, and not the dealer's
+      automatic draws.
+    - allowedActions is empty once SETTLED.
+
+  ReplayTest
+  - replay(seed, bet, []) produces the same state as deal(Shoe.shuffled(seed),
+    bet).
+  - Replaying the same seed and actions twice gives identical cards, status,
+    outcome and payout.
+  - Replay matches live play: deal, then HIT and STAND step by step, compared at
+    the end.
+  - Replaying an impossible history (an action after the round settled) throws
+    IllegalActionException.
+  - These tests search for a suitable seed in code rather than hard-coding one,
+    so they don't depend on a particular seed.
+
+  EnginePurityTest (optional, my suggestion)
+  - Scans the engine's source files and fails if any imports
+    org.springframework, jakarta. or java.sql. It keeps the "pure Java" rule
+    enforced.
+
+  That's about 55 tests. Until your engine exists, ./mvnw test won't compile;
+  the Docker build is unaffected because it skips tests.
+
+  Edit the signatures and decisions above however you like. I'll write the tests
+  against your final version once you approve.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/foolish/technical-interviews/blackjack/PLAN.md in the IDE. This may or
+  may not be related to the current task.</ide_opened_file>
+
+❯ Approved with these changes:
+  1. Add tests: a 10 upcard with no dealer blackjack stays PLAYER_TURN; A+6+8
+  is hard 15.
+  2. Hard-code the replay seeds once found, instead of searching in the test.
+  3. Yes to EnginePurityTest.
+  4. [optional] Make DealerPolicy a final class with a static shouldHit(Hand)
+  instead of a one-value enum.
+     Everything else as proposed, including auto-ending the turn on 21 and
+  payout including the stake. Write the tests, confirm they fail to compile
+  only because the engine classes are missing, then stop so I can implement.
+
+⏺ Approved. I'm taking your optional item 4: DealerPolicy becomes a final class
+  with a static shouldHit(Hand).
+
+  To hard-code the replay seeds without an engine, I'll first write a throwaway
+  script in the scratchpad. It copies the agreed shuffle and deal order and
+  finds suitable seeds.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Two seeds are hard-coded: seed 2 (HIT then STAND) ends in a loss with 3♠ dealt
+  twice, confirming six decks, and seed 11 (DOUBLE) ends in a dealer bust. I'm
+  writing the tests next. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Now RoundTest, ReplayTest and EnginePurityTest:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All the tests are written. Now compiling them and sorting the errors, so I can
+  confirm the only failures are missing engine classes:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The two "package Outcome does not exist" errors come from the nested type
+  Outcome.Result, so they're missing engine classes too. One more check that
+  JUnit params and AssertJ resolved:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I've written the Phase 1 tests and stopped there. They fail to compile only
+  because the 12 engine types don't exist yet: Action, Card, DealerPolicy, Hand,
+  IllegalActionException, Outcome (including Outcome.Result), Payout, Rank,
+  RoundStatus, Round, Shoe and Suit. There are 200 compile errors, every one a
+  missing engine symbol; JUnit and AssertJ resolved fine. Nothing is committed.
+
+  The tests are in backend/src/test/java/com/adrian/blackjack/engine/. Once the
+  engine compiles, they run as about 97 test cases.
+
+  ┌──────────────────┬───────────────────────────────────────────────────────┐
+  │       File       │                    What it covers                     │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │ TestCards        │ Helper that turns API codes into objects:             │
+  │                  │ card("10H"), cards(...), hand(...), shoe(...)         │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │ CardTest         │ Rank and suit codes, the fixed enum order, Card       │
+  │                  │ equality and null checks                              │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │                  │ Card values, soft/hard (including your A+6+8 = hard   │
+  │ HandTest         │ 15), blackjack, bust, with() not changing the         │
+  │                  │ original, equality                                    │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │                  │ 312 cards in the right mix, same seed gives same      │
+  │ ShoeTest         │ order, a pinned check of the exact shuffle, stacked   │
+  │                  │ shoe draws in order, empty shoe throws                │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │                  │ DealerPolicy.shouldHit(Hand) (static, as you chose)   │
+  │ DealerPolicyTest │ from hard 12 up to 21, including soft 16 hits and     │
+  │                  │ soft 17 stands                                        │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │ OutcomeTest      │ All 7 outcomes mapped to Win/Push/Loss                │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │ PayoutTest       │ Chips returned, including the stake                   │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │                  │ Deal order, peek and naturals (including your 10-up   │
+  │ RoundTest        │ case), hitting, dealer play, comparing totals,        │
+  │                  │ doubling, illegal actions, action recording           │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │                  │ Hard-coded seeds 2 (HIT, STAND, ends in LOSS) and 11  │
+  │ ReplayTest       │ (DOUBLE, ends in DEALER_BUST); exact cards, a second  │
+  │                  │ replay and live play all match; an impossible history │
+  │                  │  throws                                               │
+  ├──────────────────┼───────────────────────────────────────────────────────┤
+  │                  │ Fails if engine sources mention Spring, jakarta.,     │
+  │ EnginePurityTest │ javax., java.sql, java.net, java.nio.file, or the     │
+  │                  │ round, player or api packages; also fails if it finds │
+  │                  │  no engine sources                                    │
+  └──────────────────┴───────────────────────────────────────────────────────┘
+
+  Additions beyond the approved list:
+  - CardTest: TestCards depends on Rank.code() and Suit.code() being right, and
+    the enum order has to be pinned or the shuffle check could drift along with
+    it.
+  - Hand equality test: ReplayTest compares hands with equals.
+  - Shared settlement check: every settled round also asserts that
+    allowedActions() is empty.
+
+  Two things your engine needs for these to pass:
+  - Card rejects null rank or suit with NullPointerException.
+  - Hand implements equals and hashCode based on its cards.
+
+  Both were in the API I proposed.
+
+  Running the tests: use cd backend && ./mvnw test (Phase 5 adds make test). I
+  found the replay seeds with a throwaway script that copies the agreed shuffle,
+  at /private/tmp/claude-501/s/521379570171/scratchpad/seeds/Finder.java, if
+  you want to check them.
+
+  Tell me when your engine is in and I'll review it for bugs and gaps without
+  rewriting it.
+
+❯ <ide_opened_file>The user opened the file
+  /Users/foolish/technical-interviews/blackjack/DECISIONS.md in the IDE. This
+  may or may not be related to the current task.</ide_opened_file>
+
+❯ Thanks, the tests look right. Commit them now as test: add engine tests for
+  Phase 1 (tests only, nothing else). Then stop. I'll write the engine myself
+  and tell you when it's ready for review.
+
+  Ran 1 shell command (ctrl+o to expand)
+⏺ I committed the 10 engine test files as 998b162 test: add engine tests for
+  Phase 1, and nothing else. Your DECISIONS.md and TIME_LOG.md are still
+  uncommitted and I haven't touched them.
+
+  I'll wait until you tell me the engine is ready, then review it for bugs and
+  gaps without rewriting it.
+
+❯ <ide_opened_file>The user opened the file /Users/foolish/technical-interviews
+  /blackjack/backend/src/main/java/com/adrian/blackjack/engine/Round.java in
+  the IDE. This may or may not be related to the current
+  task.</ide_opened_file>
+
+❯ The engine is in and ./mvnw test passes. Review
+  backend/src/main/java/com/adrian/blackjack/engine/ for bugs, gaps against
+  PLAN.md section 2, and anything that will be awkward for Phase 2
+  (persistence, replay, the DTO mapper). List findings only; don't change any
+  files. I'll decide what to fix.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The tests are unchanged since the commit. Reading every engine file:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Running the test suite myself, then a throwaway property check against the
+  compiled engine (kept in the scratchpad, no repo files touched):
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ I found no rule bugs in the engine. All 97 tests pass, and a throwaway check
+  played 200,000 seeded rounds with random legal actions: every round ended with
+  correct totals, dealer draws and payouts, and replaying it rebuilt the same
+  round. I changed no files.
+
+  The outcome mix from that check looks realistic: 4.5% player naturals, 4.5%
+  dealer naturals, 30% player busts.
+
+  Gaps against PLAN.md
+
+  1. The player hand is a single field, not a list (Round.java:25
+  (backend/src/main/java/com/adrian/blackjack/engine/Round.java#L25),
+  Round.java:145
+  (backend/src/main/java/com/adrian/blackjack/engine/Round.java#L145)).
+  - PLAN section 4 says Round holds the player's hands as a one-element
+    List<Hand> so split can be added without a rewrite.
+  - Here the hand is one Hand player, wrapped in a list only when read. stake
+    and outcome are also per round, not per hand.
+  - The public API already fits split, so only the internals would change. It's
+    fine to leave, but either change it or note it in DECISIONS.md.
+
+  Everything else in section 2 is covered: naturals and peek, the both-blackjack
+  push, S17, hitting to 21 ending the turn, Double, payouts and the outcome
+  buckets.
+
+  Things that will bite in Phase 2
+
+  2. EnumSet.copyOf(round.allowedActions()) crashes on a settled round
+  (Round.java:139
+  (backend/src/main/java/com/adrian/blackjack/engine/Round.java#L139)).
+  - A settled round returns Set.of(), and EnumSet.copyOf throws
+    IllegalArgumentException when handed an empty set that isn't an EnumSet.
+  - The other two sets are unmodifiable, so the service can't simply call
+    .remove(DOUBLE) either.
+  - Fix options: return
+    Collections.unmodifiableSet(EnumSet.noneOf(Action.class)) here, or have the
+    service/mapper filter with a stream instead of copying into an EnumSet.
+
+  3. Nothing in the engine stands for the rules version.
+  - replay(seed, bet, actions) always uses version 1 rules, so the rules_version
+    column is only a label.
+  - Suggestion: add a public static final short RULES_VERSION = 1 constant in
+    the engine. The service writes it on insert and refuses (500) to replay any
+    other version.
+
+  4. Hidden information: one thing to keep safe, and one to watch.
+  - Safe: IllegalActionException messages contain only the status and allowed
+    actions, never cards, so they can go into ProblemDetail as they are.
+  - Watch: Card.toString() and Hand.toString() print cards ("AS"), so logging
+    dealerHand() or the round's state during PLAYER_TURN would put the hole card
+    in the logs. Phase 2 should never log dealerHand() on an unsettled round.
+  - No changes needed: the mapper can compute the dealer's visible total as
+    Hand.of(round.dealerUpcard()).value() (11 for an Ace upcard). The service's
+    extra Double charge is stake() - bet().
+
+  Robustness nits
+
+  5. apply isn't fully atomic when the shoe runs out (Round.java:77
+  (backend/src/main/java/com/adrian/blackjack/engine/Round.java#L77),
+  Round.java:89
+  (backend/src/main/java/com/adrian/blackjack/engine/Round.java#L89)).
+  - The action is recorded, and for DOUBLE the stake is doubled, before
+    shoe.draw() runs. If draw() throws, the round is left half-changed.
+  - This can only happen with a short stacked test shoe; a 312-card shoe can't
+    run out in one round. It contradicts the "state unchanged" Javadoc only for
+    that exception.
+  - Fix: draw first, then record.
+
+  6. Payout quietly rounds odd blackjack stakes (Payout.java:22
+  (backend/src/main/java/com/adrian/blackjack/engine/Payout.java#L22)).
+  - A natural on a stake of 15 pays 37. PLAN's rule that bets are multiples of
+    10 exists so that no rounding is needed.
+  - The service's bet check and the database's CHECK already prevent it, so this
+    only matters for anyone reading the engine on its own.
+  - Options: reject an odd stake for PLAYER_BLACKJACK, or keep the rounding and
+    leave the Javadoc as it is.
+
+  For information
+
+  7. new Random(seed) uses only the low 48 bits of the seed.
+  - Seeds that differ only above bit 48 deal identical shoes. I confirmed this:
+    seed 5 and 5 + 2⁴⁸ deal the same cards.
+  - That's harmless for play chips and for replay. It would matter for the seed
+    commit/reveal stretch goal, and could be a line in DECISIONS.md.
+
+  8. Phase 2 idea (service, not engine): after replaying, check that the
+  replayed status matches the stored status. A mismatch would show stored
+  history is corrupt and could return 500.
+
+  The check I ran is at
+  /private/tmp/claude-501/s/521379570171/scratchpad/fuzz/Fuzz.java if you want
+  to rerun it after changes. Tell me which of these you want fixed (or fix them
+  yourself), and whether to commit the engine as it is.
+
+❯ <ide_opened_file>The user opened the file /Users/foolish/technical-interviews
+  /blackjack/backend/src/main/java/com/adrian/blackjack/engine/Payout.java in
+  the IDE. This may or may not be related to the current
+  task.</ide_opened_file>
+
+❯ I've made the fixes from your review. Please re-review
+  backend/src/main/java/com/adrian/blackjack/engine/ and check:
+
+  1. #2: allowedActions() returns an EnumSet in every state, including SETTLED,
+  so EnumSet.copyOf(round.allowedActions()) works on a settled round.
+  2. #5: apply() draws the card before recording the action or doubling the
+  stake, so a refused action or a failed draw leaves the round unchanged.
+  3. #3: Round.RULES_VERSION exists (value 1) and is the only place the rules
+  version is defined.
+  4. DECISIONS.md entries describe the code accurately. Flag anything they
+  claim that the code doesn't do.
+  5. Anything my fixes broke or any new issues they introduced.
+
+  Then run ./mvnw test and rerun your fuzz check (200,000 seeded rounds with
+  replay).
+
+  Also propose (don't write yet) any tests that would lock in fixes #2 and #5,
+  for example copying allowedActions() on a settled round, and a failed draw on
+  a short stacked shoe leaving the round unchanged.
+
+  List findings only; don't change any files. If everything checks out, say so
+  and wait for my approval to commit as feat: implement blackjack engine.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The engine diff looks right on all three fixes, though #5 has a gap I'll
+  explain below. Now DECISIONS.md, and checking whether any other copy of the
+  rules version exists:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Next, running ./mvnw test, then the 200,000-round fuzz check, plus a scratch
+  probe of fixes #2 and #5 that includes the dealer-draw case:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Fixes #2 and #3 check out. Fix #5 holds for the player's own draw, but not
+  when the dealer's draw fails, so a code comment and one DECISIONS.md sentence
+  overclaim it. DECISIONS.md also has one statement about who wrote the engine
+  that I think is wrong. The code itself is fine to commit; the issues are in
+  the wording. I changed no files.
+
+  Results
+
+  - Tests: ./mvnw test passes, 97 tests, 0 failures, 0 errors.
+  - Fuzz check: 200,000 rounds pass every check, including replay. The outcome
+    counts are identical to the run before your fixes (same seeds, same random
+    choices), so the fixes didn't change any game result.
+
+  Your checks
+
+  1. Fix #2 works. Every state returns a fresh EnumSet; I confirmed this on a
+  settled round.
+  - EnumSet.copyOf works on a settled round's set.
+  - Removing DOUBLE from the returned set doesn't change the round.
+
+  2. Fix #5 works for the player's own draw only.
+  - HIT or DOUBLE on a 4-card stacked shoe throws IllegalStateException and
+    leaves the round exactly as it was.
+  - When the player's card is drawn but the dealer's draw fails, the round is
+    left half-changed:
+    - STAND: actions become [STAND], the status stays PLAYER_TURN, and DOUBLE
+      drops out of the allowed actions.
+    - DOUBLE: actions become [DOUBLE], stake 100, the player has 3 cards, the
+      status stays PLAYER_TURN, and HIT/STAND are allowed again.
+  - A real 312-card shoe can't run out mid-round, so this is only about whether
+    the wording is accurate. Two places overclaim:
+    - the comment at Round.java:79
+      (backend/src/main/java/com/adrian/blackjack/engine/Round.java#L79), "a
+      failed draw leaves the round unchanged";
+    - DECISIONS.md line 133, "A refused action or a failed draw leaves the round
+      unchanged".
+  - Line 135's "Known limit" already describes this, but line 133 should say "a
+    failed player draw".
+  - Making it fully atomic would mean working out the dealer's play in local
+    variables and saving everything at the end. That isn't worth it unless you
+    want the guarantee.
+
+  3. Round.RULES_VERSION is the only Java definition. It's a short with value 1,
+  which matches the SMALLINT column.
+  - V1__init.sql also has rules_version SMALLINT NOT NULL DEFAULT 1, a second
+    copy of the value in SQL.
+  - I'd leave V1 alone; editing an applied migration breaks Flyway's checksum on
+    existing databases.
+  - In Phase 2 the entity will always write Round.RULES_VERSION itself, so the
+    SQL default never takes effect.
+
+  4. DECISIONS.md: claims the code doesn't back up
+
+  A. Lines 88 and 138 say opposite things about who wrote the engine.
+  - Line 88: "The engine classes and the JUnit 5 + AssertJ tests were generated
+    by Claude (Anthropic) from my API spec and test list."
+  - Line 138: "I write the game engine myself; Claude Code writes the tests
+    first."
+  - In this session I wrote no engine code. I proposed the API and the test
+    list, you edited them, and I wrote only the tests.
+  - If the engine came from another AI session I didn't see, line 138 is the
+    wrong one. Either way, one of them needs to change. This matters because
+    reviewers will read it as your account of how you used AI.
+
+  B. Line 121 describes Phase 2 code as if it already exists.
+  - It says each round's version is stored and checked on replay, but no service
+    exists yet.
+  - I'll implement it in Phase 2. Until then, the line is ahead of the code.
+  - Line 115, "the service and the database enforce that", has the same issue:
+    the database CHECK exists, the service check doesn't yet.
+
+  C. Smaller points
+  - Line 133: says "a failed draw" (see check 2); it should say "a failed player
+    draw".
+  - Lines 91–92: "decision 5" and "decision 6" refer to the numbering in my chat
+    proposal, which a reader of DECISIONS.md can't see.
+  - Formatting: entries from line 103 onward use ## instead of ###. That puts
+    them outside "## Log", and "### How AI was used" ends up under the last of
+    them.
+  - Line 43: I haven't checked the "June 2026" end-of-support date for Spring
+    Boot 3.5.
+
+  Claims I checked that are accurate:
+  - lines 64, 68, 72 and 76;
+  - lines 93–99, including "a stake of 5 returns 12" (5 × 5 / 2 = 12);
+  - the single-hand entry (lines 103–109);
+  - the 48-bit entry (lines 123–129). The count of 312!/(6!)⁵² shoe orders is
+    correct, and I confirmed that seeds differing only above bit 48 deal the
+    same shoe.
+
+  5. Did the fixes break anything? No. Returning a fresh copy costs a small
+  allocation per call, which doesn't matter. The internal template sets are
+  private and never handed out.
+
+  Proposed tests to lock in the fixes (in RoundTest; not written yet)
+
+  - Fix #2:
+    - settledAllowedActionsIsAnEmptyEnumSet: on a natural, assert the result is
+      an EnumSet and is empty, and that EnumSet.copyOf(...) doesn't throw.
+    - changingTheReturnedSetDoesNotChangeTheRound: remove DOUBLE from the
+      returned set, then check allowedActions() still contains DOUBLE and
+      apply(DOUBLE) succeeds.
+  - Fix #5:
+    - failedPlayerDrawOnHitLeavesRoundUnchanged: a 4-card shoe, HIT throws
+      IllegalStateException; afterwards no actions recorded, stake 50, 2 player
+      cards, PLAYER_TURN, DOUBLE still allowed.
+    - failedPlayerDrawOnDoubleLeavesRoundUnchanged: the same with DOUBLE,
+      checking the stake stays 50.
+    - I wouldn't add a test for the dealer-draw case. It would lock in behaviour
+      you don't want, unless you decide to make that case atomic too.
+  - Fix #3 (optional): rulesVersionIsOne, so changing the version means
+    deliberately editing a test. Phase 2 will add the service-side tests
+    (version written on insert, mismatch refused).
+
+  Once A, B and the line 133 wording are sorted (or you decide to leave them),
+  the engine is ready to commit as feat: implement blackjack engine. Should that
+  commit include only the 12 engine files, or also DECISIONS.md and
+  TIME_LOG.md, and do you want the proposed tests added first?
+
+❯ <ide_opened_file>The user opened the file
+  /Users/foolish/technical-interviews/blackjack/DECISIONS.md in the IDE. This
+  may or may not be related to the current task.</ide_opened_file>
+
+❯ 1. Add the four proposed tests for #2 and #5, plus rulesVersionIsOne. No test
+  for the dealer-draw case. Fix the comment at Round.java:79 to say "a failed
+  player draw".
+  2. Run ./mvnw test, then commit the 12 engine files and the updated RoundTest
+  as feat: implement blackjack engine.
+  3. I'm fixing DECISIONS.md myself. Don't touch it. I'll commit docs
+  separately.
+
+  Read 2 files (ctrl+o to expand)
+
+⏺ Update(backend/src/main/java/com/adrian/blackjack/engine/Round.java)
+  ⎿  Added 1 line, removed 1 line
+      76              throw new IllegalActionException(action + " is not 
+          allowed when " + status
+      77                      + " (allowed: " + allowedActions() + ")");
+      78          }
+      79 -        // Draw before recording anything, so a failed draw lea
+         -ves the round unchanged.                                       
+      79 +        // Draw before recording anything, so a failed player d
+         +raw leaves the round unchanged.                                
+      80          switch (action) {
+      81              case HIT -> {
+      82                  Card card = shoe.draw();
+
+⏺ Update(backend/src/test/java/com/adrian/blackjack/engine/RoundTest.java)
+  ⎿  Added 3 lines
+       3  import static com.adrian.blackjack.engine.TestCards.card;
+       4  import static com.adrian.blackjack.engine.TestCards.shoe;
+       5  import static org.assertj.core.api.Assertions.assertThat;
+       6 +import static org.assertj.core.api.Assertions.assertThatCode;  
+       7  import static org.assertj.core.api.Assertions.assertThatThrownB
+          y;
+       8 
+       9 +import java.util.EnumSet;                                      
+      10 +import java.util.Set;                                          
+      11  import org.junit.jupiter.api.Nested;
+      12  import org.junit.jupiter.api.Test;
+      13  import org.junit.jupiter.params.ParameterizedTest;
+
+⏺ Now the five tests, in a new nested class before the final
+  actionsAreRecorded... test:
+
+⏺ Update(backend/src/test/java/com/adrian/blackjack/engine/RoundTest.java)
+  ⎿  Added 57 lines
+      365          }
+      366      }
+      367 
+      368 +    @Nested                                                   
+      369 +    class Robustness {                                        
+      370 +                                                              
+      371 +        @Test                                                 
+      372 +        void settledAllowedActionsIsAnEmptyEnumSet() {        
+      373 +            Round round = deal("AS", "9D", "KH", "7C");       
+      374 +                                                              
+      375 +            Set<Action> allowed = round.allowedActions();     
+      376 +                                                              
+      377 +            assertThat(allowed).isInstanceOf(EnumSet.class).is
+          +Empty();                                                      
+      378 +            assertThatCode(() -> EnumSet.copyOf(allowed)).does
+          +NotThrowAnyException();                                       
+      379 +        }                                                     
+      380 +                                                              
+      381 +        @Test                                                 
+      382 +        void changingTheReturnedSetDoesNotChangeTheRound() {  
+      383 +            Round round = deal("5H", "10S", "6D", "8C", "9C");
+      384 +                                                              
+      385 +            round.allowedActions().remove(Action.DOUBLE);     
+      386 +                                                              
+      387 +            assertThat(round.allowedActions()).contains(Action
+          +.DOUBLE);                                                     
+      388 +            assertThatCode(() -> round.apply(Action.DOUBLE)).d
+          +oesNotThrowAnyException();                                    
+      389 +        }                                                     
+      390 +                                                              
+      391 +        @Test                                                 
+      392 +        void failedPlayerDrawOnHitLeavesRoundUnchanged() {    
+      393 +            Round round = deal("5H", "9S", "6D", "7C");       
+      394 +                                                              
+      395 +            assertThatThrownBy(() -> round.apply(Action.HIT)).
+          +isInstanceOf(IllegalStateException.class);                    
+      396 +                                                              
+      397 +            assertUnchangedAfterDeal(round);                  
+      398 +        }                                                     
+      399 +                                                              
+      400 +        @Test                                                 
+      401 +        void failedPlayerDrawOnDoubleLeavesRoundUnchanged() { 
+      402 +            Round round = deal("5H", "9S", "6D", "7C");       
+      403 +                                                              
+      404 +            assertThatThrownBy(() -> round.apply(Action.DOUBLE
+          +)).isInstanceOf(IllegalStateException.class);                 
+      405 +                                                              
+      406 +            assertUnchangedAfterDeal(round);                  
+      407 +        }                                                     
+      408 +                                                              
+      409 +        private void assertUnchangedAfterDeal(Round round) {  
+      410 +            assertThat(round.actions()).isEmpty();            
+      411 +            assertThat(round.stake()).isEqualTo(BET);         
+      412 +            assertThat(player(round).cards()).hasSize(2);     
+      413 +            assertThat(round.dealerHand().cards()).hasSize(2);
+      414 +            assertThat(round.status()).isEqualTo(RoundStatus.P
+          +LAYER_TURN);                                                  
+      415 +            assertThat(round.allowedActions()).containsExactly
+          +InAnyOrder(Action.HIT, Action.STAND, Action.DOUBLE);          
+      416 +        }                                                     
+      417 +                                                              
+      418 +        @Test                                                 
+      419 +        void rulesVersionIsOne() {                            
+      420 +            // Bump deliberately (and edit this test) for any 
+          +rule change that alters replay results.                       
+      421 +            assertThat(Round.RULES_VERSION).isEqualTo((short) 
+          +1);                                                           
+      422 +        }                                                     
+      423 +    }                                                         
+      424 +                                                              
+      425      @Test
+      426      void actionsAreRecordedInOrderWithoutDealerDraws() {
+      427          Round round = deal("2H", "9S", "3D", "8C", "2C", "3C")
+           ;
+
+⏺ Those unused-import warnings were captured between the two edits; the new
+  tests use all three imports. Running the suite:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ 102 tests pass, including the 5 new ones. Committing the 12 engine files and
+  RoundTest only:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I committed the engine as f7c6f59 feat: implement blackjack engine, after
+  ./mvnw test passed with 102 tests, 0 failures and 0 errors.
+
+  Changes in this commit:
+  - Round.java:79
+    (backend/src/main/java/com/adrian/blackjack/engine/Round.java#L79): the
+    comment now says "a failed player draw". Nothing else in your engine
+    changed.
+  - RoundTest.java
+    (backend/src/test/java/com/adrian/blackjack/engine/RoundTest.java): a new
+    Robustness group with five tests:
+    - settledAllowedActionsIsAnEmptyEnumSet
+    - changingTheReturnedSetDoesNotChangeTheRound
+    - failedPlayerDrawOnHitLeavesRoundUnchanged
+    - failedPlayerDrawOnDoubleLeavesRoundUnchanged
+    - rulesVersionIsOne
+
+    There's no test for the dealer-draw case, as you asked.
+
+  What the commit contains: exactly the 12 engine files plus RoundTest.
+  DECISIONS.md and TIME_LOG.md are uncommitted and untouched.
+
+  That finishes Phase 1. When you're ready, I'll re-read PLAN.md and propose the
+  Phase 2 plan (persistence + API).
+
+❯ Go ahead with the Phase 2 plan. We're behind schedule, so keep it tight: only
+  the API tests listed in the phase, no history endpoint. Include the Phase 1
+  carry-overs: never log dealerHand() on an unsettled round, check the replayed
+  status against the stored one (500 on mismatch), write RULES_VERSION on
+  insert and refuse to replay other versions.
+
+⏺ I'll check PLAN.md for changes since the last commit, then re-read sections
+  4–6:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ PLAN.md hasn't changed. Here's the Phase 2 plan.
+
+  Phase 2 plan: persistence + API (50m budget)
+
+  Decisions PLAN.md doesn't cover
+
+  1. API tests run against real Postgres via Testcontainers (2.0.5, the version
+     Boot 4.1.3 ships with).
+     - H2 can't do the partial unique index or SELECT … FOR UPDATE the same way,
+       and Flyway V1 should run as written.
+     - So ./mvnw test needs Docker running.
+  2. Seeds come from a small SeedSource interface.
+     - In production it's backed by SecureRandom.
+     - Tests swap in a fixed sequence and reuse the Phase 1 seeds: seed 2 deals
+       a PLAYER_TURN round (2D KD vs 5H, hole card 7C), and seed 11 is a winning
+       DOUBLE.
+  3. Every action locks the player row first, then loads the round.
+     - PLAN lists "deal, double, settle and refill". Almost any action can
+       settle the round, so the simplest correct rule is to always lock the
+       player.
+     - Requests for the same player then run one at a time, which keeps one lock
+       order. The explicit expectedVersion check and @Version stay as further
+       protection.
+  4. Order of checks for an action:
+     a. Lock the player (404 if missing).
+     b. Load the round by id and player (404 if it isn't there or isn't this
+        player's).
+     c. expectedVersion doesn't match: 409.
+     d. Round already settled: 409.
+     e. rules_version isn't Round.RULES_VERSION: 500.
+     f. Replay; replayed status isn't the stored status: 500.
+     g. DOUBLE with chips below the bet: 422.
+     h. engine.apply; IllegalActionException gives 409.
+     i. Insert the action row with seq = the number of earlier actions, take the
+        extra chips for a DOUBLE, and pay out if the round settled.
+     j. Set updated_at and saveAndFlush, so the response carries the new
+        version.
+  5. Order of checks for a deal: an invalid bet gives 400 (Bean Validation:
+     @NotNull, @Min(10), @Max(500), plus @AssertTrue for multiples of 10); a
+     missing player gives 404; an active round gives 409; a bet above your chips
+     gives 422.
+     - A deal that settles at once (a natural) is stored as SETTLED with its
+       payout already credited, in the same transaction.
+  6. Error responses. One @RestControllerAdvice extends Spring's
+     ResponseEntityExceptionHandler, so malformed JSON, an unknown action, a bad
+     UUID and validation errors all get 400 ProblemDetail responses for free.
+     - It also maps: NotFound to 404, Conflict to 409, InsufficientChips to 422,
+       IllegalActionException to 409.
+     - Optimistic-lock failures and unique-index violations give 409.
+     - A replay mismatch, wrong rules version or any other unexpected error
+       gives 500 with a generic message. The detail is logged server-side by
+       round id and never includes cards.
+  7. Entities.
+     - RoundEntity stores playerId as a plain UUID column rather than a JPA
+       relationship, which keeps queries simple.
+     - Action rows get their own RoundActionEntity with an explicit (round_id,
+       seq) key. I'm not using JPA's @ElementCollection, which can rewrite the
+       whole list, so the primary key stays a real guard.
+     - Status and outcome are stored by name, reusing the engine's enums.
+     - rules_version is always written from Round.RULES_VERSION; the SQL default
+       never takes effect.
+  8. Stats come from one query that groups settled rounds by outcome, then
+     buckets them with Outcome.result(). canRefill is chips < 10 and no active
+     round.
+  9. What the DTO shows.
+     - allowedActions is the engine's set, minus DOUBLE when chips < bet.
+     - During PLAYER_TURN, the dealer shows the upcard plus {"hidden": true},
+       and value is the upcard's value.
+     - outcome and payout are present as null while the round is in progress,
+       matching PLAN's example.
+     - The seed is never a DTO field.
+  10. Logging rule: never log engine Round or Hand objects, or dealerHand().
+      Logs contain only ids, status and outcome.
+
+  Files
+
+  player/
+  - Player (entity)
+  - PlayerRepository, with a findByIdForUpdate that uses
+    @Lock(PESSIMISTIC_WRITE)
+  - PlayerService: create, get with stats, refill
+  - PlayerController
+
+  round/
+  - RoundEntity (with @Version)
+  - RoundActionEntity and its key class
+  - RoundRepository: find by id and player, find the active round, stats query
+  - RoundActionRepository
+  - SeedSource and SecureRandomSeedSource
+  - RoundService: deal, act, active round
+  - RoundController
+
+  api/
+  - RoundDto, HandDto, CardDto, DealerDto, PlayerDto, StatsDto
+  - DealRequest, ActionRequest
+  - RoundMapper, the only code that decides what's hidden
+  - ApiExceptions: NotFound, Conflict, InsufficientChips
+  - GlobalExceptionHandler
+
+  pom.xml: adds spring-boot-testcontainers, testcontainers-postgresql and
+  testcontainers-junit-jupiter for tests.
+
+  src/test/.../api/
+  - ApiTestBase: @SpringBootTest + MockMvc + the Postgres container + the fixed
+    SeedSource
+  - RoundApiTest
+  - PlayerApiTest
+
+  API tests (only those listed for the phase)
+
+  1. Happy path: create a player, deal 50 with seed 2, HIT at v0, STAND at v1.
+     Expect SETTLED, LOSS, chips 950, and GET /players/{id} showing 1 hand, 1
+     loss.
+     - I'd also add a seed 11 DOUBLE (chips 1000 − 50 − 50 + 200 = 1100). It's
+       the only test of the extra chips taken for a DOUBLE. Tell me if you'd
+       rather cut it.
+  2. Stale expectedVersion: gives 409 and the round is unchanged (the active
+     round still shows v0 and 2 player cards).
+  3. Hidden hole card: during PLAYER_TURN the dealer has exactly 2 cards; the
+     second is only {"hidden": true} with no rank or suit; the dealer value is
+     5; the body has no seed field.
+  4. Wrong-player round: player B posts an action to player A's round and
+     gets 404. Player A's round is unchanged.
+  5. Refill rules:
+     - With chips ≥ 10, refill gives 409.
+     - With an active round, refill gives 409. To set this up, the test puts
+       chips at 50, deals 50 and checks refill while the round is open.
+     - After that round is lost (chips 0), refill gives 200, chips 1000 and
+       refills 1.
+
+  The test sets chips through the repository, so it doesn't have to play many
+  losing hands.
+
+  The carry-over 500 paths (rules version mismatch, replay mismatch) get no
+  automated test, since you asked for only the listed ones. I'll check them by
+  hand during verification by editing a row with psql.
+
+  Done when
+
+  - ./mvnw test passes: the engine tests plus the API tests above.
+  - A full round is played with curl through nginx on localhost:8080/api, and I
+    show you the transcript.
+
+  Do you approve this plan, including the extra seed 11 DOUBLE test in the happy
+  path?
+
+❯ Approved as proposed, including the seed 11 DOUBLE test. We're behind
+  schedule, so move fast: implement, run the tests and the curl check, then
+  give me a short summary with the files I should review in this order:
+  RoundMapper, RoundService (act method), GlobalExceptionHandler, the API
+  tests. Keep the summary brief.
+
+  New phase order after this: Phase 3 (playable UI, with only the hole-card
+  flip and live totals from the polish list), then Phase 5 (k8s + README), then
+  Phase 4 polish only if time allows. Once I approve Phase 2's commit, go
+  straight to a short Phase 3 plan.
+
+⏺ Approved. Starting with the test dependencies, then checking the package names
+  that moved in Boot 4 and Testcontainers 2:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Every package name resolved: Testcontainers 2 uses
+  org.testcontainers.postgresql.PostgreSQLContainer, and Boot 4 moved MockMvc
+  auto-config to boot.webmvc.test. Writing the main code:
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ Now the round package:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Now RoundService, RoundController and the api package:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I replaced a convoluted first draft of the /active method with the clean
+  version shown. Now the api package:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Compiles now; flushing through the service's EntityManager directly would
+  bypass exception translation, so a lost optimistic-lock race would hit the 500
+  handler instead of the 409. I'm routing the flush through the repository
+  proxy to fix that. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Now the API tests:
+
+  Searched for 1 pattern, ran 1 shell command (ctrl+o to expand)
+
+⏺ The response is correct; the test was comparing against how JsonPath formats
+  nested arrays as text. I'm rewriting that assertion to check each field
+  explicitly:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ All 109 tests pass (102 engine + 7 API). The logs show only ids, status and
+  outcome, never cards. Now the curl check through nginx on the rebuilt stack:
+
+  Ran 2 shell commands (ctrl+o to expand)
+
+⏺ The full round now passes through nginx correctly, and the error paths return
+  the right codes. Next I'm checking the two carry-over 500 paths by editing
+  rows with psql. · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Phase 2 is done and checked: ./mvnw test passes 109 tests (102 engine + 7
+  API), and a full round plays via curl through nginx. Nothing is committed yet.
+
+  What I checked by hand:
+  - Full round: deal shows the dealer as [A♦, {"hidden":true}] with value 11,
+    resume returns the same, then STAND settles as WIN with the hole card shown,
+    chips 1050. After that, resume returns 204 and the stats show 1 win.
+  - Error paths:
+    - 400 for a bet of 15, a bet of 5000, an unknown action and a malformed
+      UUID;
+    - 404 for an unknown player;
+    - 409 for acting on a settled round, and for refilling with chips ≥ 10.
+  - Carry-over 500s: I set rules_version = 2 and, separately, inserted an extra
+    action row with psql. Both return a generic 500; the cause is logged with
+    the round id only.
+  - Logs: a scan of the backend logs found no card codes.
+
+  Files to review, in your order:
+  1. api/RoundMapper.java
+     (backend/src/main/java/com/adrian/blackjack/api/RoundMapper.java): hides
+     the hole card, computes the upcard-only dealer value, and drops DOUBLE when
+     chips can't cover it.
+  2. round/RoundService.java
+     (backend/src/main/java/com/adrian/blackjack/round/RoundService.java), the
+     act method: lock the player → owner check → version check → settled check →
+     replay (version and status checked inside) → 422 → apply → store the
+     action → chips → flush.
+  3. api/GlobalExceptionHandler.java (backend/src/main/java/com/adrian/blackjack
+     /api/GlobalExceptionHandler.java)
+  4. API tests: ApiTestBase.java
+     (backend/src/test/java/com/adrian/blackjack/api/ApiTestBase.java),
+     RoundApiTest.java
+     (backend/src/test/java/com/adrian/blackjack/api/RoundApiTest.java),
+     PlayerApiTest.java
+     (backend/src/test/java/com/adrian/blackjack/api/PlayerApiTest.java).
+
+  Worth knowing:
+  - Flushing: the service flushes through rounds.flush(), not em.flush(). A
+    direct em.flush() skips Spring's exception translation, so a lost race would
+    come back as 500 instead of 409.
+  - Small gaps you may want fixed:
+    - Validation errors say only "Invalid request content.", without naming the
+      field. The UI will show its own message, so this is cosmetic.
+    - The instance field in error responses has no /api prefix, because nginx
+      removes it before the backend sees the path.
+
+  Proposed commit: feat: add persistence and REST API for players and rounds,
+  with all new backend files plus pom.xml, and not your docs. After you approve,
+  I'll go straight to a short Phase 3 plan.
+
+  Should I commit Phase 2 with that message?
+
+❯ <ide_opened_file>The user opened the file
+  /Users/foolish/technical-interviews/blackjack/DECISIONS.md in the IDE. This
+  may or may not be related to the current task.</ide_opened_file>
+
+❯ Reviewed, approved. Commit as proposed, then go straight to the short Phase 3
+  plan.
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Committed as 9fcf3d0. Re-reading PLAN.md section 7 for the Phase 3 plan:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Phase 2 is committed as 9fcf3d0 (30 files, backend only). PLAN.md section 7 is
+  unchanged.
+
+  Phase 3 plan: playable UI (50m budget)
+
+  Scope: the full game loop, plus two polish items, the hole-card flip and live
+  totals. The rest of the polish list is out: keyboard shortcuts, deal
+  animation, chip ticking, history drawer and Vitest.
+
+  Decisions PLAN.md doesn't cover
+
+  1. Betting:
+     - The chip buttons (10/50/100/500) add to a bet you're building up; Clear
+       resets it, Deal sends it.
+     - A chip button is disabled if it would push the bet past your chips or
+       past 500.
+     - After a round ends, the last bet is kept so "Deal again" is one click.
+  2. Buttons are disabled while a request is in flight. That's a polish item,
+     but it takes one line and stops double-clicks before they reach the
+     server's version check.
+  3. Errors:
+     - 409 (stale version): reload the active round quietly and show "This game
+       was updated in another tab."
+     - 422: show the server's message.
+     - 404 for a stored player id: quietly create a new player.
+     - Anything else: "Something went wrong. Try again."
+  4. Stats come from GET /players/{id} after each settled round, since RoundDto
+     carries chips but not stats. Win rate is wins ÷ hands played.
+  5. The result banner shows the outcome text ("Dealer busts!" for DEALER_BUST)
+     and the chip change, calculated as payout minus stake.
+  6. Cheap accessibility items:
+     - every card has an aria-label like "Ace of spades";
+     - the result banner is announced with aria-live;
+     - the flip turns off under prefers-reduced-motion.
+
+  Files (frontend/src, the layout from PLAN)
+
+  - api/types.ts: RoundDto, PlayerDto and related types.
+  - api/client.ts: fetch wrapper and an ApiError carrying the status and the
+    ProblemDetail message.
+  - hooks/useBlackjack.ts: player bootstrap (including the stale-id case),
+    resuming the active round, deal/act/refill, pending state, errors.
+  - components/, each with a CSS module where it needs styling:
+    - Table
+    - Hand, with live totals like "Soft 18" and the dealer's upcard-only total
+    - Card, drawn in CSS, with the 3D flip when {"hidden": true} becomes a real
+      card
+    - BetControls
+    - ActionBar, which shows only the server's allowedActions
+    - ResultBanner
+    - RefillPrompt, shown instead of the bet controls when canRefill is true
+    - StatsBar
+  - styles/tokens.css: CSS variables (felt green, card sizes); index.css imports
+    it.
+  - App.tsx puts it all together and replaces the placeholder page.
+  - Root README.md: a minimal run section (docker compose up --build, then open
+    http://localhost:8080), so the project can be submitted after Phase 3.
+
+  Done when
+
+  - npm run build and npm run lint pass.
+  - The compose stack serves the game, and I've played the loop against it. I
+    can drive the API and check the built page, but I can't click through it in
+    a browser here.
+  - So you play it once in the browser at http://localhost:8080: deal,
+    hit/stand/double, the result banner, refill, a page refresh mid-round, and a
+    stale player id (clear the database, then reload).
+
+  Do you approve this Phase 3 plan?
+
+❯ Approved, with three notes:
+  1. After a round, if the kept bet exceeds current chips, clamp it to the
+  largest allowed bet (or clear it) so Deal again never sends a 422.
+  2. Use a neutral 409 message ("The game was out of date, so it's been
+  refreshed."): 409 also covers active-round and illegal-action cases.
+  3. Give the dealer's second card a stable key by position so the hidden →
+  revealed change flips in place instead of remounting.
+     Aim for ~30 minutes. When done, give me a short summary and tell me
+  exactly what to click through in the browser.
+
+⏺ Approved notes noted: bet clamping, a neutral 409 message, and the dealer card
+  keyed by position. Checking the template's TypeScript settings before writing
+  code:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Constraints: import type, no enums and no constructor parameter properties.
+  Writing the API layer and the hook:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I'm simplifying the bet-limit logic into a shared maxBet(chips) helper, which
+  BetControls needs too:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Now the components and styles:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Build and lint pass. Adding the minimal README run section (the cut line),
+  then rebuilding the stack:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Phase 3 is built, and npm run build and npm run lint both pass. The rebuilt
+  stack serves the new UI at http://localhost:8080 and the health check is UP
+  through nginx. I couldn't click through it here, so the browser loop is yours
+  to check. Nothing is committed.
+
+  Files:
+  - frontend/src/api/: types.ts (the DTO types) and client.ts (fetch wrapper and
+    ApiError with the server's message).
+  - hooks/useBlackjack.ts:
+    - Bootstraps the player, quietly creating a new one on 404, and resumes the
+      active round.
+    - Keeps controls disabled while a request is in flight.
+    - Your note 1: after a round or a refill, the kept bet is clamped to the
+      largest legal bet (or 0) with clampBet.
+    - Your note 2: every 409 shows "The game was out of date, so it's been
+      refreshed." and reloads the round and the player.
+  - components/:
+    - Card (drawn in CSS, with the flip; motion off under
+      prefers-reduced-motion, and aria-labels)
+    - Hand ("Showing 9", "Soft 18", "Bust (24)", "Blackjack!")
+    - Table, BetControls, ActionBar, ResultBanner (aria-live, chip change),
+      RefillPrompt, StatsBar
+    - CSS modules and styles/tokens.css
+  - Your note 3: cards are keyed by position, and Table is keyed by round.id.
+    The hole card flips in place within a round, and each new round starts with
+    fresh cards.
+  - README.md: the minimal run, test and dev-server sections, so the project is
+    submittable from here.
+
+  Click-through at http://localhost:8080 (a hard refresh first, so you get the
+  new bundle):
+  1. Deal: press chips 10 + 50 (Bet: 60), then Deal.
+     - Check: the dealer shows one card plus a card back, with "Showing N"; your
+       total reads like "Soft 17" or "14"; chips drop by 60.
+  2. Play: Hit a couple of times, then Stand.
+     - Check: the hole card flips in place, the banner shows the result and chip
+       change, the stats bar updates, and the button now says Deal again with
+       60 kept.
+  3. Double: deal again and press Double on your first two cards.
+     - Check: you get one card, the round ends, and the banner's chip change is
+       based on 120.
+  4. Resume: deal, then refresh the page mid-round.
+     - Check: the same cards come back with the hole card still hidden, and you
+       can carry on.
+  5. Stale tab: open a second tab mid-round, Hit in tab A, then Hit in tab B.
+     - Check: tab B says "The game was out of date, so it's been refreshed." and
+       shows the current cards.
+  6. Bet clamp and refill: run this in a terminal, then refresh the page:
+  docker compose exec db psql -U blackjack -d blackjack -c "update players set
+  chips = 70"
+     - Bet 60, deal and lose. The kept bet should drop to 10 (or clear), never
+       sending a bet you can't cover.
+     - Lose until you have fewer than 10 chips. The Refill to 1,000 chips button
+       replaces the bet controls; press it.
+  7. Stale player: run docker compose down -v && docker compose up -d, wait
+     about 10 seconds, then reload.
+     - Check: a new player with 1,000 chips is created quietly, with no error
+       message.
+  8. Narrow screen: set dev tools to a 360px-wide layout and check that nothing
+     overflows.
+
+  Proposed commit: feat: add playable blackjack UI, with the frontend/src
+  changes and README.md.
+
+  Can you run through these steps and tell me whether to commit with that
+  message?
+
+❯ Clicked through steps 1–8, all good. One note for later: the dealer's flip
+  and draws all appear at once because they arrive in one response. If we get
+  to Phase 4, the first item is staggering the reveal (flip, then each dealer
+  card ~450ms apart, banner last). Don't do it now.
+
+  Commit as feat: add playable blackjack UI, then give me a short Phase 5 plan
+  (k8s + README).
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Committed as 2ceb378. I'll save your staggered-reveal note so it survives if
+  this conversation gets summarized:
+
+  Ran 1 shell command, wrote 1 memory (ctrl+o to expand)
+⏺ Committed as 2ceb378 (README plus 22 frontend files). PLAN.md section 8 is
+  unchanged, and kind and kubectl are both installed now.
+
+  Phase 5 plan: k8s + README (40m budget)
+
+  Decisions PLAN.md doesn't cover
+
+  1. Images are tagged blackjack-backend:dev and blackjack-frontend:dev, built
+     from the existing Dockerfiles and loaded into kind. They use
+     imagePullPolicy: IfNotPresent so kind never tries to pull them from a
+     registry.
+  2. The existing nginx.conf works unchanged, because the backend Service is
+     named backend in the same namespace.
+  3. Postgres:
+     - The Secret holds plain dev credentials, labelled as dev-only.
+     - The Deployment uses the Recreate strategy, since its volume can only be
+       attached to one pod at a time.
+     - Readiness is checked with pg_isready.
+  4. Backend:
+     - 2 replicas.
+     - The database URL comes from the ConfigMap; credentials come from the
+       Secret.
+     - Each pod has an init container that waits for pg_isready, so pods don't
+       crash-loop while Postgres starts.
+     - A startup probe gives the JVM time to start; then readiness and liveness
+       use /actuator/health/readiness|liveness.
+     - Requests 250m CPU / 384Mi, limits 1 CPU / 768Mi.
+     - Both replicas run Flyway at startup, which is safe: Flyway takes a
+       Postgres advisory lock.
+  5. Frontend: a NodePort Service on port 30080. kind's extraPortMappings maps
+     that to localhost:8081.
+  6. Makefile targets:
+     - make up / make down: start and stop the compose stack.
+     - make test: backend ./mvnw test, plus frontend npm ci, lint and build.
+     - make k8s:
+       - fails with a clear message if kind, kubectl or Docker is missing;
+       - creates the cluster blackjack if it doesn't exist;
+       - builds both images and loads them into kind;
+       - runs kubectl apply -k k8s/ and waits for all three rollouts (with a
+         timeout).
+     - make k8s-down: kind delete cluster.
+  7. Clean-machine test: I'll run make k8s from a freshly created cluster and
+     play one round via curl on localhost:8081. A truly clean machine needs you.
+  8. README:
+     - one-command run, features, an architecture diagram, the API table, tests,
+       the k8s section, and the main trade-offs in brief with a link to
+       DECISIONS.md;
+     - an empty placeholder for screenshots, which you'll take, since I can't.
+     - I won't draft a DECISIONS.md summary. You later asked me not to touch
+       that file; tell me if you want a draft in a separate file.
+
+  Files
+
+  - k8s/: namespace.yaml, postgres.yaml, backend.yaml, frontend.yaml,
+    kustomization.yaml, kind-config.yaml
+  - Makefile
+  - README.md (rewritten)
+
+  Do you approve this Phase 5 plan?
+
+❯ <ide_opened_file>The user opened the file
+  /Users/foolish/technical-interviews/blackjack/docs/screenshot.png in the IDE.
+  This may or may not be related to the current task.</ide_opened_file>
+
+❯ Approved, with these README additions:
+  1. Open with the hidden-information / fair-play framing from PLAN.md
+  section 1.
+  2. A "Submission" section linking DECISIONS.md, TIME_LOG.md and transcripts/,
+  plus a short "How AI was used" paragraph pointing to DECISIONS.md.
+  3. Mention the 200,000-round fuzz check alongside the test counts.
+  4. A short "Production notes" list: Postgres as a StatefulSet or managed DB,
+  real secret management, no auth (player UUID acts as a bearer token).
+  5. Screenshot placeholder at docs/screenshot.png.
+     No DECISIONS.md draft needed. Keep it to ~30 minutes.
+
+⏺ Checking what's already in the repo (the screenshot, docs, transcripts), then
+  writing the manifests:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The screenshot is already at docs/screenshot.png, so the README can embed it
+  directly. I'll still link transcripts/, which doesn't exist yet but will be
+  created by your hook, and I'm writing the k8s manifests and Makefile next.
+  · summary
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ The manifests are valid. Running make k8s from scratch (no cluster exists yet)
+  in the background:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ While that runs, I'm writing the README:
+
+⏺ Write(README.md)
+  ⎿  Added 93 lines, removed 10 lines
+        1  # Blackjack
+        2 
+        3 -A family-friendly, single-player Blackjack table played with p
+          -lay chips only (no money, no purchases), with a refill button 
+          -when you run low. The server is authoritative: it owns the sho
+          -e, validates every action and never sends the dealer's hole ca
+          -rd or the deck order to the browser before the round is settle
+          -d.                                                            
+        3 +A polished, family-friendly, single-player Blackjack table pla
+          +yed with **play chips only**: no money, no purchases, and a re
+          +fill button whenever you run low.                             
+        4 
+        5 +**Why a hidden-information game:** the interesting problem is 
+          +the same one Chess.com has with fair play. The server is autho
+          +ritative: it owns the shuffled shoe, validates every action, a
+          +nd never sends hidden information to the browser. The dealer's
+          + hole card and the deck order stay on the server until the rou
+          +nd is settled, and the shuffle seed is never sent at all. The 
+          +client can't cheat by reading responses, and it is never trust
+          +ed to say what happened.                                      
+        6 +                                                              
+        7 +![Blackjack table](docs/screenshot.png)                       
+        8 +                                                              
+        9  ## Run it
+       10 
+        7 -Requirements: Docker (with Docker Compose).                   
+       11 +Requirements: Docker with Docker Compose.                     
+       12 
+       13  ```bash
+       10 -docker compose up --build                                     
+       14 +make up            # or: docker compose up --build            
+       15  ```
+       16 
+       13 -Then open http://localhost:8080.                              
+       17 +Open **http://localhost:8080**. Stop with `make down`; reset a
+          +ll data with `docker compose down -v`.                        
+       18 
+       15 -- Backend API (dev only, bound to 127.0.0.1): http://localhost
+          -:8090                                                         
+       16 -- Reset all data: `docker compose down -v`                    
+       19 +### Kubernetes (kind)                                         
+       20 
+       21 +Requirements: Docker, [kind](https://kind.sigs.k8s.io/) and ku
+          +bectl.                                                        
+       22 +                                                              
+       23 +```bash                                                       
+       24 +make k8s           # creates the kind cluster if needed, build
+          +s and loads images, applies k8s/, waits for rollout           
+       25 +```                                                           
+       26 +                                                              
+       27 +Open **http://localhost:8081**. Remove the cluster with `make 
+          +k8s-down`.                                                    
+       28 +                                                              
+       29 +## Features                                                   
+       30 +                                                              
+       31 +- 6-deck shoe, freshly shuffled every round; dealer stands on 
+          +all 17s; blackjack pays 3:2.                                  
+       32 +- Hit, Stand and Double (first two cards, if your chips cover 
+          +a second bet).                                                
+       33 +- Bets of 10–500 in multiples of 10, so 3:2 payouts are always
+          + whole chips.                                                 
+       34 +- Starts with 1,000 chips; **Refill to 1,000** when you can't 
+          +cover the minimum bet and no round is in progress.            
+       35 +- Hole-card flip on reveal, live totals ("Soft 18", "Showing 9
+          +"), result banner with the chip change, stats (hands, win rate
+          +).                                                            
+       36 +- Resumes the round in progress after a refresh; a stale playe
+          +r id (e.g. after a database reset) quietly gets a new player. 
+       37 +- Two tabs or double-clicks can't corrupt a game: stale action
+          +s get a 409 and the UI refreshes.                             
+       38 +- Accessible: card labels ("Ace of spades"), results announced
+          + with `aria-live`, respects `prefers-reduced-motion`, works do
+          +wn to ~360px.                                                 
+       39 +                                                              
+       40 +## Architecture                                               
+       41 +                                                              
+       42 +```                                                           
+       43 +Browser (React)                                               
+       44 +   │  fetch /api/...                                          
+       45 +   ▼                                                          
+       46 +nginx (frontend container) ──/api──▶ Spring Boot API (stateles
+          +s, 2 replicas on k8s)                                         
+       47 +                                         │  controller → servi
+          +ce → engine (pure Java)                                       
+       48 +                                         ▼                    
+       49 +                                     PostgreSQL               
+       50 +```                                                           
+       51 +                                                              
+       52 +| Layer | Stack |                                             
+       53 +|---|---|                                                     
+       54 +| Backend | Java 21, Spring Boot 4.1 (Web MVC, Data JPA, Valid
+          +ation, Actuator), Maven |                                     
+       55 +| Database | PostgreSQL 16, Flyway |                          
+       56 +| Frontend | React 19, Vite, TypeScript, CSS modules; cards dr
+          +awn in CSS |                                                  
+       57 +| Serving | nginx serves the frontend and proxies `/api` (pref
+          +ix stripped) to the backend |                                 
+       58 +| Infra | Docker Compose; Kubernetes manifests + kind |       
+       59 +                                                              
+       60 +- **`engine`** is pure Java with no Spring and no I/O (enforce
+          +d by a test): cards, seeded shoe, hands, dealer policy, payout
+          +s and the round state machine.                                
+       61 +- **Rounds are stored as seed + actions** and rebuilt by repla
+          +y on every request. Storage is tiny, tests are deterministic, 
+          +and history comes for free. A `rules_version` column guards re
+          +plays against future rule changes.                            
+       62 +- **One mapper** (`api/RoundMapper`) decides what the client s
+          +ees. Until a round settles, the dealer shows the upcard plus `
+          +{"hidden": true}`.                                            
+       63 +- **Consistency:** an explicit `expectedVersion` check for sta
+          +le clients, JPA `@Version` for racing requests, a `(round_id, 
+          +seq)` primary key against duplicate actions, a row lock on the
+          + player for every chip change, and one active round per player
+          + (partial unique index). Chips and round state change in the s
+          +ame transaction.                                              
+       64 +                                                              
+       65 +### API                                                       
+       66 +                                                              
+       67 +Base path `/api`; errors are RFC 7807 `application/problem+jso
+          +n`.                                                           
+       68 +                                                              
+       69 +| Method | Path | Returns |                                   
+       70 +|---|---|---|                                                 
+       71 +| POST | `/players` | new player with 1,000 chips |           
+       72 +| GET | `/players/{id}` | player with chips, `canRefill` and s
+          +tats |                                                        
+       73 +| POST | `/players/{id}/refill` | player (only with fewer than
+          + 10 chips and no active round) |                              
+       74 +| POST | `/players/{id}/rounds` | `{ "bet": 50 }` → deals a ro
+          +und (may already be settled) |                                
+       75 +| GET | `/players/{id}/rounds/active` | the round in progress,
+          + or 204 |                                                     
+       76 +| POST | `/players/{id}/rounds/{roundId}/actions` | `{ "action
+          +": "HIT", "expectedVersion": 0 }` → updated round |           
+       77 +                                                              
+       78 +Status codes: 400 invalid bet or unknown action, 404 unknown p
+          +layer or a round that isn't yours, 409 stale version / illegal
+          + action / round already in progress / refill not allowed, 422 
+          +not enough chips.                                             
+       79 +                                                              
+       80  ## Tests
+       81 
+       82  ```bash
+       21 -cd backend && ./mvnw test   # engine unit tests + API tests (A
+          -PI tests start Postgres via Testcontainers, so Docker must be 
+          -running)                                                      
+       83 +make test                                                     
+       84  ```
+       85 
+       24 -## Frontend dev server                                        
+       86 +- **109 backend tests:** 102 engine unit tests (hand values, s
+          +oft/hard aces, naturals and peek, S17, double, payouts, outcom
+          +e mapping, deterministic replay from pinned seeds, illegal act
+          +ions, engine purity) and 7 API tests against real Postgres via
+          + Testcontainers (full rounds, stale `expectedVersion` → 409, h
+          +idden hole card, another player's round → 404, refill rules). 
+          +Docker must be running.                                       
+       87 +- **Frontend:** lint and type-checked production build.       
+       88 +- **200,000-round randomized check:** during development the e
+          +ngine was also run through 200,000 seeded rounds with random l
+          +egal actions, checking totals, dealer draws, payouts and that 
+          +every round replays identically. This was a one-off script and
+          + isn't part of `make test`.                                   
+       89 
+       90 +## Local development                                          
+       91 +                                                              
+       92  ```bash
+       27 -docker compose up -d db backend                               
+       28 -cd frontend && npm install && npm run dev   # proxies /api to 
+          -localhost:8090                                                
+       93 +docker compose up -d db backend            # backend published
+          + on 127.0.0.1:8090 for dev                                    
+       94 +cd frontend && npm install && npm run dev  # Vite proxies /api
+          + to localhost:8090                                            
+       95  ```
+       96 +                                                              
+       97 +## Production notes                                           
+       98 +                                                              
+       99 +- **Database:** Postgres runs as a single Deployment with a PV
+          +C to keep the demo simple. Production would use a StatefulSet 
+          +or, better, a managed database with backups.                  
+      100 +- **Secrets:** database credentials are plain dev values in a 
+          +Kubernetes Secret and in `docker-compose.yml`. Production woul
+          +d use real secret management (a cloud secret manager, External
+          + Secrets or Sealed Secrets).                                  
+      101 +- **No auth:** players are anonymous, and the player UUID in `
+          +localStorage` acts as a bearer token. Anyone holding it can pl
+          +ay as that player. Fine for play chips; production would put a
+          +ccounts and sessions in front of it.                          
+      102 +                                                              
+      103 +## Submission                                                 
+      104 +                                                              
+      105 +- [DECISIONS.md](DECISIONS.md): decisions, trade-offs and what
+          +'s next.                                                      
+      106 +- [TIME_LOG.md](TIME_LOG.md): time spent per phase.           
+      107 +- [transcripts/](transcripts/): the AI coding sessions.       
+      108 +- [PLAN.md](PLAN.md): the spec the project was built from.    
+      109 +                                                              
+      110 +### How AI was used                                           
+      111 +                                                              
+      112 +Claude Code was used throughout, one phase at a time, with a p
+          +lan approved before each phase and every change reviewed befor
+          +e it was committed. See the "How AI was used" entry in [DECISI
+          +ONS.md](DECISIONS.md) for exactly which parts were written by 
+          +hand and which were generated.                                
+
+⏺ The README is written. I left out who wrote what in "How AI was used", since
+  DECISIONS.md had two conflicting accounts earlier. Checking your updated
+  version to make sure the README agrees with it:
+
+  Searched for 1 pattern (ctrl+o to expand)
+
+⏺ Two things in DECISIONS.md I'll flag in the summary; your README pointer stays
+  neutral either way. I'm waiting for make k8s to finish.
+
+⏺ Background command "Run make k8s against a fresh kind cluster" completed (exit
+  code 0)
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ make k8s worked from no cluster: it finished in 1m12s with all pods Running
+  and 0 restarts, and a round played via curl on localhost:8081. Last, checking
+  that make test works end to end:
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ Phase 5 is done: make k8s creates the cluster from scratch, and make test
+  passes. Nothing is committed yet.
+
+  Checks run:
+  - make k8s from no cluster:
+    - It finished in 1m12s with all pods Running and 0 restarts.
+    - A round played through localhost:8081: the hole card was hidden during
+      play, then STAND settled as a LOSS with chips at 950.
+    - It was fast because Docker reused cached layers from the compose builds.
+      On a truly clean machine the first run will take several minutes.
+  - make test: 109 backend tests pass, and the frontend lint and build pass.
+  - One limit: all my curl requests happened to reach the same backend pod. The
+    2 replicas run, but this test didn't show requests spread across them.
+
+  Files:
+  - k8s/:
+    - namespace.yaml, kustomization.yaml, kind-config.yaml (bound to
+      127.0.0.1:8081)
+    - postgres.yaml: Secret, PVC, Deployment (Recreate), Service
+    - backend.yaml: ConfigMap; Deployment with 2 replicas, the wait-for-Postgres
+      init container, startup/readiness/liveness probes and resource limits;
+      Service
+    - frontend.yaml: Deployment and the NodePort Service on 30080
+  - Makefile: up, down, test, k8s, k8s-down.
+    - make k8s checks for the tools first and restarts the backend and frontend
+      at the end, so rebuilt :dev images get picked up on reruns.
+  - README.md, with all five of your additions:
+    - the fair-play framing at the top;
+    - the screenshot at docs/screenshot.png;
+    - test counts plus the 200,000-round check, described honestly as a one-off
+      script that isn't in make test;
+    - Production notes;
+    - Submission links and the "How AI was used" pointer.
+
+  Two things to check in DECISIONS.md (I haven't touched it):
+  - Line 88 and line 138 still disagree. Line 88 says Claude generated the
+    engine skeleton. Line 138 says "I write the game engine myself".
+  - Line 138 understates what AI wrote. It says AI handled boilerplate, but in
+    these sessions I also wrote all of the Phase 2 persistence/API code and the
+    Phase 3 UI (the components and useBlackjack). The transcripts will show
+    this, so reviewers will notice the gap.
+
+  transcripts/ doesn't exist yet; the README links it on the assumption your
+  hook creates it before you submit.
+
+  Proposed commit: feat: add kind deployment, Makefile and README, with k8s/,
+  Makefile, README.md and your docs/screenshot.png (the README embeds it), but
+  not your uncommitted DECISIONS.md changes.
+
+  Should I commit with that message, including docs/screenshot.png?
+
+❯ <ide_selection>The user selected the lines 174 to 174 from
+  /Users/foolish/technical-interviews/blackjack/DECISIONS.md:
+  Claude
+
+  This may or may not be related to the current task.</ide_selection>
+
+❯ Add one README line: the first make k8s on a clean machine takes several
+  minutes while images build. Then commit as proposed, including
+  docs/screenshot.png. Don't touch DECISIONS.md; I've already updated it.
+
+⏺ Update(README.md)
+  ⎿  Added 1 line, removed 1 line
+      24  make k8s           # creates the kind cluster if needed, builds
+           and loads images, applies k8s/, waits for rollout
+      25  ```
+      26 
+      27 -Open **http://localhost:8081**. Remove the cluster with `make k
+         -8s-down`.                                                      
+      27 +The first `make k8s` on a clean machine takes several minutes w
+         +hile the images build. Open **http://localhost:8081**. Remove t
+         +he cluster with `make k8s-down`.                               
+      28 
+      29  ## Features
+      30 
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I added the README line and committed Phase 5 as 299e250 feat: add kind
+  deployment, Makefile and README. It includes k8s/, Makefile, README.md and
+  docs/screenshot.png. Your DECISIONS.md and TIME_LOG.md changes are still
+  uncommitted and untouched.
+
+  Two things are still running from my checks:
+  - the compose stack on :8080; stop it with make down;
+  - the kind cluster on :8081; stop it with make k8s-down.
+
+  That leaves Phase 4 (polish), which only happens if you have time. Its first
+  item is the staggered dealer reveal: the hole-card flip, then each dealer card
+  about 450ms apart, then the banner. If you want it, I'll re-read PLAN.md and
+  propose a short plan.
+
+❯ Skip Phase 4 for now, we're done building. Please stop the compose stack and
+  the kind cluster (make down, make k8s-down).
+
+  Ran 1 shell command (ctrl+o to expand)
+
+⏺ I stopped the compose stack and deleted the kind cluster: no compose
+  containers are running and no kind clusters remain.
+
+  make down keeps the compose database volume, so your local data survives;
+  docker compose down -v deletes it if you want a clean slate.
+
+  Phase 4 is skipped. The staggered-reveal note is saved in my memory in case
+  you come back to it. Your DECISIONS.md and TIME_LOG.md changes are still
+  uncommitted, for your docs commit.
