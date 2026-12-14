@@ -1,0 +1,24 @@
+.live {
+  min-height: 2.75rem;
+  display: flex;
+  justify-content: center;
+}
+
+.banner {
+  padding: 0.55rem 1.25rem;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.45);
+  font-size: 1.1rem;
+}
+
+.win {
+  color: var(--win);
+}
+
+.push {
+  color: var(--push);
+}
+
+.loss {
+  color: var(--loss);
+}

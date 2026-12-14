@@ -1,0 +1,23 @@
+.table {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1.25rem;
+  min-height: calc(var(--card-h) * 2 + 7rem);
+  padding: 1.25rem 0.75rem;
+  border: 2px solid var(--felt-line);
+  border-radius: 999px / 120px;
+}
+
+.rule {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--ink-muted);
+  letter-spacing: 0.05em;
+}
+
+.empty {
+  margin: auto;
+  color: var(--ink-muted);
+}

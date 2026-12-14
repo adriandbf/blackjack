@@ -1,0 +1,62 @@
+.controls {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.6rem;
+}
+
+.bet {
+  margin: 0;
+}
+
+.primary,
+.secondary {
+  min-width: 6.5rem;
+  padding: 0.65rem 1.2rem;
+  border-radius: 999px;
+  border: 2px solid var(--gold);
+  font-weight: 700;
+}
+
+.primary {
+  background: var(--gold);
+  color: #2b2100;
+}
+
+.secondary {
+  background: transparent;
+  color: var(--ink);
+}
+
+.chip {
+  width: 3.4rem;
+  height: 3.4rem;
+  border-radius: 50%;
+  border: 4px dashed rgba(255, 255, 255, 0.85);
+  color: #fff;
+  font-weight: 800;
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.35);
+}
+
+.chip10 {
+  background: #3d6fb6;
+}
+
+.chip50 {
+  background: #c0392b;
+}
+
+.chip100 {
+  background: #222;
+}
+
+.chip500 {
+  background: #7b3fa0;
+}

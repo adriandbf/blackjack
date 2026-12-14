@@ -1,0 +1,18 @@
+:root {
+  --felt: #1f6b3a;
+  --felt-dark: #134a27;
+  --felt-line: rgba(255, 255, 255, 0.18);
+  --ink: #f5f1e6;
+  --ink-muted: #cfe3d3;
+  --gold: #f2c14e;
+  --card-bg: #fffdf7;
+  --card-red: #c62828;
+  --card-black: #1b1b1b;
+  --card-back: #8c1c24;
+  --card-w: clamp(56px, 16vw, 84px);
+  --card-h: calc(var(--card-w) * 1.4);
+  --radius: 10px;
+  --win: #7ee08a;
+  --loss: #ff9a8f;
+  --push: #f2e28a;
+}

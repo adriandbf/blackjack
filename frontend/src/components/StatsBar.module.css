@@ -1,0 +1,26 @@
+.stats {
+  display: flex;
+  justify-content: center;
+  gap: 1.5rem;
+  margin: 0;
+  padding: 0.5rem 1rem;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.25);
+}
+
+.stats div {
+  text-align: center;
+}
+
+.stats dt {
+  font-size: 0.7rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.stats dd {
+  margin: 0;
+  font-weight: 700;
+  font-size: 1.1rem;
+}
