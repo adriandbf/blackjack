@@ -3,8 +3,11 @@ package com.adrian.blackjack.engine;
 import static com.adrian.blackjack.engine.TestCards.card;
 import static com.adrian.blackjack.engine.TestCards.shoe;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.util.EnumSet;
+import java.util.Set;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -359,6 +362,63 @@ class RoundTest {
             Round round = deal("10H", "9S", "6D", "7C");
 
             assertThatThrownBy(() -> round.apply(null)).isInstanceOf(NullPointerException.class);
+        }
+    }
+
+    @Nested
+    class Robustness {
+
+        @Test
+        void settledAllowedActionsIsAnEmptyEnumSet() {
+            Round round = deal("AS", "9D", "KH", "7C");
+
+            Set<Action> allowed = round.allowedActions();
+
+            assertThat(allowed).isInstanceOf(EnumSet.class).isEmpty();
+            assertThatCode(() -> EnumSet.copyOf(allowed)).doesNotThrowAnyException();
+        }
+
+        @Test
+        void changingTheReturnedSetDoesNotChangeTheRound() {
+            Round round = deal("5H", "10S", "6D", "8C", "9C");
+
+            round.allowedActions().remove(Action.DOUBLE);
+
+            assertThat(round.allowedActions()).contains(Action.DOUBLE);
+            assertThatCode(() -> round.apply(Action.DOUBLE)).doesNotThrowAnyException();
+        }
+
+        @Test
+        void failedPlayerDrawOnHitLeavesRoundUnchanged() {
+            Round round = deal("5H", "9S", "6D", "7C");
+
+            assertThatThrownBy(() -> round.apply(Action.HIT)).isInstanceOf(IllegalStateException.class);
+
+            assertUnchangedAfterDeal(round);
+        }
+
+        @Test
+        void failedPlayerDrawOnDoubleLeavesRoundUnchanged() {
+            Round round = deal("5H", "9S", "6D", "7C");
+
+            assertThatThrownBy(() -> round.apply(Action.DOUBLE)).isInstanceOf(IllegalStateException.class);
+
+            assertUnchangedAfterDeal(round);
+        }
+
+        private void assertUnchangedAfterDeal(Round round) {
+            assertThat(round.actions()).isEmpty();
+            assertThat(round.stake()).isEqualTo(BET);
+            assertThat(player(round).cards()).hasSize(2);
+            assertThat(round.dealerHand().cards()).hasSize(2);
+            assertThat(round.status()).isEqualTo(RoundStatus.PLAYER_TURN);
+            assertThat(round.allowedActions()).containsExactlyInAnyOrder(Action.HIT, Action.STAND, Action.DOUBLE);
+        }
+
+        @Test
+        void rulesVersionIsOne() {
+            // Bump deliberately (and edit this test) for any rule change that alters replay results.
+            assertThat(Round.RULES_VERSION).isEqualTo((short) 1);
         }
     }
 
