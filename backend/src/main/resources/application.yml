@@ -1,0 +1,29 @@
+spring:
+  application:
+    name: blackjack
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/blackjack}
+    username: ${DB_USER:blackjack}
+    password: ${DB_PASSWORD:blackjack}
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+  flyway:
+    enabled: true
+  mvc:
+    problemdetails:
+      enabled: true
+
+server:
+  shutdown: graceful
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      probes:
+        enabled: true

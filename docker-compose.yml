@@ -1,0 +1,38 @@
+name: blackjack
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: blackjack
+      POSTGRES_USER: blackjack
+      POSTGRES_PASSWORD: blackjack
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U blackjack -d blackjack"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  backend:
+    build: ./backend
+    environment:
+      DB_URL: jdbc:postgresql://db:5432/blackjack
+      DB_USER: blackjack
+      DB_PASSWORD: blackjack
+    ports:
+      - "127.0.0.1:8090:8080" # dev only, localhost-bound: direct curl + Vite dev proxy
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    build: ./frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+
+volumes:
+  db-data:
